@@ -71,17 +71,20 @@ async function findStoreIds(contextId) {
   const candidates = candidateStoreIds(contextId);
   await log("Candidate store IDs: " + candidates.join(", "));
   const found = [];
+  const fallbackStores = [];
 
-  for (let attempt = 0; attempt < 4; attempt++) {
+  for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const tabs = await browser.tabs.query({});
-      if (tabs.length > 0 || attempt === 3) {
+      if (tabs.length > 0 || attempt === 1) {
         await log("tabs.query attempt=" + (attempt + 1) + " count=" + tabs.length + " storeIds=" + tabs.map((tab) => tab.cookieStoreId || "").join(", "));
         for (const tab of tabs) {
           if (tab.cookieStoreId && candidates.includes(tab.cookieStoreId)) found.push(tab.cookieStoreId);
         }
         for (const tab of tabs) {
-          if (tab.cookieStoreId && tab.cookieStoreId !== "firefox-default") found.push(tab.cookieStoreId);
+          if (tab.cookieStoreId && tab.cookieStoreId !== "firefox-default" && tab.cookieStoreId !== "firefox-private") {
+            found.push(tab.cookieStoreId);
+          }
         }
         break;
       }
@@ -89,7 +92,7 @@ async function findStoreIds(contextId) {
       await log("tabs.query failed: " + errorText(e));
       break;
     }
-    await sleep(250);
+    await sleep(200);
   }
 
   try {
@@ -99,13 +102,18 @@ async function findStoreIds(contextId) {
       if (store.id && candidates.includes(store.id)) found.push(store.id);
     }
     for (const store of stores) {
-      if (store.id && store.id !== "firefox-default" && store.tabIds && store.tabIds.length) found.push(store.id);
+      if (!store.id || store.id === "firefox-default" || store.id === "firefox-private") continue;
+      if (store.tabIds && store.tabIds.length) {
+        found.push(store.id);
+      } else {
+        fallbackStores.push(store.id);
+      }
     }
   } catch (e) {
     await log("getAllCookieStores failed: " + errorText(e));
   }
 
-  const result = Array.from(new Set([...found, ...candidates]));
+  const result = Array.from(new Set([...found, ...candidates, ...fallbackStores]));
   await log("Final store IDs to try: " + result.join(", "));
   return result;
 }
@@ -542,6 +550,20 @@ function parseCookies(message) {
   return [];
 }
 
+let sessionReceived = false;
+
+async function replyHost(payload) {
+  try {
+    if (port) {
+      port.postMessage(payload);
+      return;
+    }
+  } catch (e) {}
+  try {
+    await browser.runtime.sendNativeMessage(NATIVE_APP, payload);
+  } catch (e) {}
+}
+
 async function handleMessage(message) {
   if (!message) return;
   if (message.type !== "prepareSession" && message.type !== "applyCookies") return;
@@ -549,6 +571,7 @@ async function handleMessage(message) {
     await log("prepareSession ignored: already running");
     return;
   }
+  sessionReceived = true;
   prepareInFlight = true;
   try {
     let fpRegistered = false;
@@ -575,21 +598,36 @@ async function handleMessage(message) {
       error: result.error,
     };
     await log("Sending " + payload.type + " count=" + payload.count + "/" + payload.total + " fp=" + fpRegistered);
-    port.postMessage(payload);
+    await replyHost(payload);
   } catch (e) {
     await log("prepareSession failed: " + errorText(e));
-    try {
-      port.postMessage({
-        type: message.type === "prepareSession" ? "sessionReady" : "cookiesDone",
-        count: 0,
-        total: 0,
-        storeId: "",
-        fpRegistered: false,
-        error: errorText(e),
-      });
-    } catch (err) {}
+    await replyHost({
+      type: message.type === "prepareSession" ? "sessionReady" : "cookiesDone",
+      count: 0,
+      total: 0,
+      storeId: "",
+      fpRegistered: false,
+      error: errorText(e),
+    });
   } finally {
     prepareInFlight = false;
+  }
+}
+
+async function pollNativeSession() {
+  if (sessionReceived || prepareInFlight) return;
+  try {
+    await log("Trying sendNativeMessage getSession fallback");
+    const reply = await browser.runtime.sendNativeMessage(NATIVE_APP, { type: "getSession" });
+    if (reply && (reply.type === "prepareSession" || reply.type === "applyCookies")) {
+      await handleMessage(reply);
+      return;
+    }
+  } catch (e) {
+    console.warn("hscookies getSession failed:", errorText(e));
+  }
+  if (!sessionReceived) {
+    setTimeout(pollNativeSession, 1200);
   }
 }
 
@@ -604,9 +642,11 @@ function connect() {
     });
     port.postMessage({ type: "ready" });
   } catch (e) {
+    console.warn("hscookies connectNative failed:", errorText(e));
     port = null;
     setTimeout(connect, 800);
   }
 }
 
 connect();
+setTimeout(pollNativeSession, 1200);

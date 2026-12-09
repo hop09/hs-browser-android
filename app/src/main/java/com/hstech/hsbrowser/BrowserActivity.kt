@@ -585,25 +585,36 @@ class BrowserActivity : AppCompatActivity() {
     }
 
     private fun installBridgeExtension(runtime: GeckoRuntime) {
-        log("EXT", "installBuiltIn called for hscookies")
-        runtime.webExtensionController
-            .installBuiltIn("resource://android/assets/extensions/hscookies/")
-            .accept(
-                { extension: WebExtension? ->
-                    log("EXT", "installBuiltIn accepted extensionPresent=${extension != null} storedPortPresent=${cookiePort != null}")
-                    extension?.setMessageDelegate(cookieMessageDelegate, "hscookies")
-                    if (extension == null) {
-                        log("EXT", "Extension null; opening startUrl")
-                        loadStartOnce()
-                    } else {
-                        pushSessionViaPort()
-                    }
-                },
-                { error: Throwable? ->
-                    log("EXT", "installBuiltIn failed: ${error?.javaClass?.simpleName}: ${error?.message}; opening startUrl")
+        val prefs = getSharedPreferences("hs_ext_state", Context.MODE_PRIVATE)
+        val targetVersion = "1.6"
+        val installedVer = prefs.getString("ext_ver", null)
+        val uri = "resource://android/assets/extensions/hscookies/"
+        val useInstall = installedVer != targetVersion
+        log("EXT", if (useInstall) "installBuiltIn called for hscookies v$targetVersion" else "ensureBuiltIn called for hscookies v$targetVersion")
+
+        val op = if (useInstall) {
+            runtime.webExtensionController.installBuiltIn(uri)
+        } else {
+            runtime.webExtensionController.ensureBuiltIn(uri, "hscookies@hsbrowser")
+        }
+        op.accept(
+            { extension: WebExtension? ->
+                log("EXT", "Bridge ready extensionPresent=${extension != null} storedPortPresent=${cookiePort != null}")
+                if (extension != null) {
+                    prefs.edit().putString("ext_ver", targetVersion).apply()
+                    extension.setMessageDelegate(cookieMessageDelegate, "hscookies")
+                    session?.webExtensionController?.setMessageDelegate(extension, cookieMessageDelegate, "hscookies")
+                    pushSessionViaPort()
+                } else {
+                    log("EXT", "Extension null; opening startUrl")
                     loadStartOnce()
-                },
-            )
+                }
+            },
+            { error: Throwable? ->
+                log("EXT", "Bridge install/ensure failed: ${error?.javaClass?.simpleName}: ${error?.message}; opening startUrl")
+                loadStartOnce()
+            },
+        )
     }
 
     private fun buildFingerprintPayload(): JSONObject {
@@ -635,6 +646,14 @@ class BrowserActivity : AppCompatActivity() {
             .put("seed", profile.seed)
     }
 
+    private fun buildSessionPayload(): JSONObject =
+        JSONObject()
+            .put("type", "prepareSession")
+            .put("contextId", profile.id)
+            .put("startUrl", profile.startUrl)
+            .put("cookiesJson", cookiePayload.toString())
+            .put("fingerprint", buildFingerprintPayload())
+
     private fun pushSessionViaPort(): Boolean {
         if (currentLaunchId != myLaunchId) return false
         if (sessionPushSent) {
@@ -647,14 +666,7 @@ class BrowserActivity : AppCompatActivity() {
         }
         return runCatching {
             port.setDelegate(cookiePortDelegate)
-            port.postMessage(
-                JSONObject()
-                    .put("type", "prepareSession")
-                    .put("contextId", profile.id)
-                    .put("startUrl", profile.startUrl)
-                    .put("cookiesJson", cookiePayload.toString())
-                    .put("fingerprint", buildFingerprintPayload()),
-            )
+            port.postMessage(buildSessionPayload())
             sessionPushSent = true
             log("EXT", "prepareSession sent via port cookies=${cookiePayload.length()} contextId=${profile.id}")
             true
@@ -710,11 +722,35 @@ class BrowserActivity : AppCompatActivity() {
         ): GeckoResult<Any> {
             val msg = message as? JSONObject
             val type = msg?.optString("type") ?: ""
-            if (type == "log") {
-                log("EXT", msg?.optString("message") ?: "")
-                return GeckoResult.fromValue<Any>(JSONObject().put("ok", true))
+            return when (type) {
+                "log" -> {
+                    log("EXT", msg?.optString("message") ?: "")
+                    GeckoResult.fromValue<Any>(JSONObject().put("ok", true))
+                }
+                "getSession" -> {
+                    if (currentLaunchId != myLaunchId) {
+                        return GeckoResult.fromValue<Any>(JSONObject().put("ok", false))
+                    }
+                    sessionPushSent = true
+                    log("EXT", "getSession fallback requested; returning cookies=${cookiePayload.length()} contextId=${profile.id}")
+                    GeckoResult.fromValue<Any>(buildSessionPayload())
+                }
+                "sessionReady", "cookiesDone" -> {
+                    val count = msg?.optInt("count", 0) ?: 0
+                    val total = msg?.optInt("total", cookiePayload.length()) ?: cookiePayload.length()
+                    fpRegistered = msg?.optBoolean("fpRegistered", false) ?: false
+                    log(
+                        "EXT",
+                        "$type (msg) count=$count/$total fpRegistered=$fpRegistered storeId=${msg?.optString("storeId")} error=${msg?.optString("error")}",
+                    )
+                    handleSessionReady(count, total)
+                    GeckoResult.fromValue<Any>(JSONObject().put("ok", true))
+                }
+                else -> {
+                    log("EXT", "Unknown native message type=$type")
+                    GeckoResult.fromValue<Any>(JSONObject().put("ok", false))
+                }
             }
-            return GeckoResult.fromValue<Any>(JSONObject().put("ok", false))
         }
     }
 
@@ -929,6 +965,7 @@ class BrowserActivity : AppCompatActivity() {
             setPadding(dp(12), dp(12), dp(12), dp(12))
         }
         val scroll = ScrollView(this).apply { addView(logText) }
+        scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
         AlertDialog.Builder(this)
             .setTitle("Launch logs")
             .setView(scroll)

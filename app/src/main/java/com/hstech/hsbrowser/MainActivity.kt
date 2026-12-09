@@ -873,7 +873,7 @@ class MainActivity : AppCompatActivity() {
                 setPadding(0, dp(2), 0, 0)
             })
         })
-        userRow.addView(UiKit.badge(this, "v1.0.4", UiKit.emerald, UiKit.emeraldTint))
+        userRow.addView(UiKit.badge(this, "v1.0.5", UiKit.emerald, UiKit.emeraldTint))
         accountCard.addView(userRow)
 
         val logoutBtn = UiKit.softButton(this, "Logout", UiKit.rose, UiKit.roseTint).apply {
