@@ -1,11 +1,14 @@
 package com.hstech.hsbrowser
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.os.Build
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextUtils
@@ -25,7 +28,9 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -60,6 +65,16 @@ class MainActivity : AppCompatActivity() {
     private var profilesAdapter: ProfileAdapter? = null
     private var profilesCountLabel: TextView? = null
 
+    private val storagePermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+            val denied = results.filterValues { !it }.keys
+            if (denied.isNotEmpty()) {
+                AppLog.log(this, "PERM", "Startup storage permissions denied: ${denied.joinToString(",")}")
+            } else if (results.isNotEmpty()) {
+                AppLog.log(this, "PERM", "Startup storage permissions granted")
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -93,6 +108,32 @@ class MainActivity : AppCompatActivity() {
             loadProfiles()
         } else {
             showLogin()
+        }
+        if (savedInstanceState == null) {
+            requestStartupStoragePermissions()
+        }
+    }
+
+    private fun requestStartupStoragePermissions() {
+        val required = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> listOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO,
+                Manifest.permission.READ_MEDIA_AUDIO,
+            )
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> listOf(
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+            )
+            else -> listOf(
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE,
+            )
+        }
+        val missing = required.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) {
+            storagePermissionLauncher.launch(missing.toTypedArray())
         }
     }
 
@@ -873,7 +914,7 @@ class MainActivity : AppCompatActivity() {
                 setPadding(0, dp(2), 0, 0)
             })
         })
-        userRow.addView(UiKit.badge(this, "v1.0.5", UiKit.emerald, UiKit.emeraldTint))
+        userRow.addView(UiKit.badge(this, "v1.0.6", UiKit.emerald, UiKit.emeraldTint))
         accountCard.addView(userRow)
 
         val logoutBtn = UiKit.softButton(this, "Logout", UiKit.rose, UiKit.roseTint).apply {
