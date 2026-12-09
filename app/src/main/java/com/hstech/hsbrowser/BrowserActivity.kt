@@ -29,12 +29,14 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONArray
 import org.json.JSONObject
+import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.StorageController
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebRequestError
 import java.io.File
@@ -312,10 +314,56 @@ class BrowserActivity : AppCompatActivity() {
         }
 
         val runtime = createOrGetRuntime(resolved)
+        val statePrefs = getSharedPreferences("hs_browser_state", Context.MODE_PRIVATE)
+        val lastProfileId = statePrefs.getString("last_profile_id", null)
+        val migrated = statePrefs.getBoolean("default_ctx_v1", false)
+        val clearFlags: Long = when {
+            !migrated || lastProfileId != resolved.id -> StorageController.ClearFlags.ALL
+            cookies.length() > 0 -> StorageController.ClearFlags.COOKIES
+            else -> 0L
+        }
+
+        if (clearFlags == 0L) {
+            statePrefs.edit()
+                .putString("last_profile_id", resolved.id)
+                .putBoolean("default_ctx_v1", true)
+                .apply()
+            openSessionAndInstallBridge(runtime, resolved, cookies)
+            return
+        }
+
+        showLoading(if (clearFlags == StorageController.ClearFlags.ALL) "Preparing clean session..." else "Refreshing cookie store...")
+        var proceeded = false
+        var guardRunnable: Runnable? = null
+        fun proceedOnce(status: String) {
+            if (proceeded || isFinishing || isDestroyed) return
+            proceeded = true
+            guardRunnable?.let { mainHandler.removeCallbacks(it) }
+            guardRunnable = null
+            statePrefs.edit()
+                .putString("last_profile_id", resolved.id)
+                .putBoolean("default_ctx_v1", true)
+                .apply()
+            log("STORAGE", status)
+            openSessionAndInstallBridge(runtime, resolved, cookies)
+        }
+
+        val guard = Runnable { proceedOnce("Storage clear timed out; continuing launch") }
+        guardRunnable = guard
+        mainHandler.postDelayed(guard, 4000)
+
+        runtime.storageController.clearData(clearFlags).accept(
+            { runOnUiThread { proceedOnce("Cleared storage flags=$clearFlags prevProfile=${lastProfileId ?: "none"}") } },
+            { err -> runOnUiThread { proceedOnce("Storage clear error=${err?.javaClass?.simpleName}: ${err?.message}; continuing") } },
+        )
+    }
+
+    private fun openSessionAndInstallBridge(runtime: GeckoRuntime, resolved: Profile, cookies: JSONArray) {
+        // Use standard firefox-default cookie context for reliable WebExtension cookies.set delivery;
+        // cross-profile isolation is enforced above via StorageController.clearData on profile switches.
         val settings = GeckoSessionSettings.Builder()
-            .contextId(resolved.id)
             .userAgentOverride(resolved.userAgent)
-            .useTrackingProtection(true)
+            .useTrackingProtection(false)
             .viewportMode(
                 if (resolved.userAgent.contains("Mobile", ignoreCase = true)) {
                     GeckoSessionSettings.VIEWPORT_MODE_MOBILE
@@ -586,7 +634,7 @@ class BrowserActivity : AppCompatActivity() {
 
     private fun installBridgeExtension(runtime: GeckoRuntime) {
         val prefs = getSharedPreferences("hs_ext_state", Context.MODE_PRIVATE)
-        val targetVersion = "1.6"
+        val targetVersion = "1.7"
         val installedVer = prefs.getString("ext_ver", null)
         val uri = "resource://android/assets/extensions/hscookies/"
         val useInstall = installedVer != targetVersion
@@ -649,7 +697,7 @@ class BrowserActivity : AppCompatActivity() {
     private fun buildSessionPayload(): JSONObject =
         JSONObject()
             .put("type", "prepareSession")
-            .put("contextId", profile.id)
+            .put("contextId", "")
             .put("startUrl", profile.startUrl)
             .put("cookiesJson", cookiePayload.toString())
             .put("fingerprint", buildFingerprintPayload())
@@ -683,11 +731,12 @@ class BrowserActivity : AppCompatActivity() {
                 "log" -> log("EXT", msg.optString("message"))
                 "sessionReady", "cookiesDone" -> {
                     val count = msg.optInt("count", 0)
+                    val verified = msg.optInt("verifiedCount", count)
                     val total = msg.optInt("total", cookiePayload.length())
                     fpRegistered = msg.optBoolean("fpRegistered", false)
                     log(
                         "EXT",
-                        "${msg.optString("type")} received count=$count/$total fpRegistered=$fpRegistered storeId=${msg.optString("storeId")} error=${msg.optString("error")}",
+                        "${msg.optString("type")} received count=$count/$total verified=$verified fpRegistered=$fpRegistered storeId=${msg.optString("storeId")} error=${msg.optString("error")}",
                     )
                     handleSessionReady(count, total)
                 }
@@ -737,11 +786,12 @@ class BrowserActivity : AppCompatActivity() {
                 }
                 "sessionReady", "cookiesDone" -> {
                     val count = msg?.optInt("count", 0) ?: 0
+                    val verified = msg?.optInt("verifiedCount", count) ?: count
                     val total = msg?.optInt("total", cookiePayload.length()) ?: cookiePayload.length()
                     fpRegistered = msg?.optBoolean("fpRegistered", false) ?: false
                     log(
                         "EXT",
-                        "$type (msg) count=$count/$total fpRegistered=$fpRegistered storeId=${msg?.optString("storeId")} error=${msg?.optString("error")}",
+                        "$type (msg) count=$count/$total verified=$verified fpRegistered=$fpRegistered storeId=${msg?.optString("storeId")} error=${msg?.optString("error")}",
                     )
                     handleSessionReady(count, total)
                     GeckoResult.fromValue<Any>(JSONObject().put("ok", true))
@@ -823,8 +873,12 @@ class BrowserActivity : AppCompatActivity() {
                 return existing
             }
             val config = writeGeckoConfig(resolved)
+            val contentBlocking = ContentBlocking.Settings.Builder()
+                .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_ALL)
+                .build()
             val settings = GeckoRuntimeSettings.Builder()
                 .configFilePath(config.absolutePath)
+                .contentBlocking(contentBlocking)
                 .locales(arrayOf(resolved.language))
                 .remoteDebuggingEnabled(resolved.allowDevTools)
                 .build()
@@ -841,6 +895,7 @@ class BrowserActivity : AppCompatActivity() {
         val prefs = mutableListOf<String>()
         prefs += "  intl.accept_languages: \"${yamlEscape(resolved.language)}\""
         prefs += "  geo.enabled: ${resolved.geoEnabled && resolved.geoMode != "block"}"
+        prefs += "  privacy.purge_trackers.enabled: false"
 
         when (resolved.effectiveWebRtc) {
             "disable" -> prefs += "  media.peerconnection.enabled: false"
@@ -896,6 +951,7 @@ class BrowserActivity : AppCompatActivity() {
         var httpOnly = 0
         var secure = 0
         val domains = linkedMapOf<String, Int>()
+        val names = mutableListOf<String>()
         val nowSeconds = System.currentTimeMillis() / 1000
         for (i in 0 until cookies.length()) {
             val cookie = cookies.optJSONObject(i) ?: continue
@@ -905,11 +961,17 @@ class BrowserActivity : AppCompatActivity() {
             if (domain.isNotBlank()) domains[domain] = (domains[domain] ?: 0) + 1
             if (cookie.optBoolean("httpOnly", false)) httpOnly++
             if (cookie.optBoolean("secure", false)) secure++
-            val expires = cookie.optDouble("expires", cookie.optDouble("expirationDate", 0.0))
-            if (expires > 0 && expires < nowSeconds) expired++
+            val rawExp = cookie.optDouble("expires", cookie.optDouble("expirationDate", 0.0))
+            val expires = if (rawExp > 1e11) rawExp / 1000.0 else rawExp
+            val isExpired = expires > 0 && expires < nowSeconds
+            if (isExpired) expired++
+            val cname = cookie.optString("name")
+            if (cname.isNotBlank() && names.size < 25) {
+                names += if (isExpired) "$cname(exp)" else cname
+            }
         }
         val topDomains = domains.entries.sortedByDescending { it.value }.take(8).joinToString(", ") { "${it.key}:${it.value}" }
-        log("COOKIES", "Summary total=${cookies.length()} expired=$expired httpOnly=$httpOnly secure=$secure topDomains=[$topDomains]")
+        log("COOKIES", "Summary total=${cookies.length()} expired=$expired httpOnly=$httpOnly secure=$secure topDomains=[$topDomains] names=[${names.joinToString(", ")}]")
     }
 
     private fun updateHistoryButtons() {

@@ -24,13 +24,17 @@ async function log(message) {
   } catch (e) {}
 }
 
+let trackedHosts = new Set();
+let lastVerifiedStoreId = "";
+let lastLoggedNavKey = "";
+
 function hostFromCookie(cookie, fallbackUrl) {
-  const domain = String(cookie.domain || "").replace(/^\./, "");
-  if (domain) return domain;
+  const domain = String(cookie.domain || "").trim().replace(/^\.+/, "");
+  if (domain) return domain.toLowerCase();
   const candidateUrl = cookie.url || fallbackUrl;
   if (!candidateUrl) return "";
   try {
-    return new URL(candidateUrl).hostname;
+    return new URL(candidateUrl).hostname.toLowerCase();
   } catch (e) {
     return "";
   }
@@ -56,20 +60,22 @@ function safeContextIds(contextId) {
 
 function candidateStoreIds(contextId) {
   const candidates = [];
-  for (const safeId of safeContextIds(contextId)) {
-    candidates.push("firefox-container-" + safeId);
-    candidates.push(safeId);
-  }
   if (contextId) {
+    for (const safeId of safeContextIds(contextId)) {
+      candidates.push("firefox-container-" + safeId);
+      candidates.push(safeId);
+    }
     candidates.push("firefox-container-" + contextId);
     candidates.push(String(contextId));
   }
+  candidates.push("firefox-default");
+  candidates.push("");
   return Array.from(new Set(candidates));
 }
 
 async function findStoreIds(contextId) {
   const candidates = candidateStoreIds(contextId);
-  await log("Candidate store IDs: " + candidates.join(", "));
+  await log("Candidate store IDs: " + candidates.map((id) => id || "(default)").join(", "));
   const found = [];
   const fallbackStores = [];
 
@@ -79,10 +85,7 @@ async function findStoreIds(contextId) {
       if (tabs.length > 0 || attempt === 1) {
         await log("tabs.query attempt=" + (attempt + 1) + " count=" + tabs.length + " storeIds=" + tabs.map((tab) => tab.cookieStoreId || "").join(", "));
         for (const tab of tabs) {
-          if (tab.cookieStoreId && candidates.includes(tab.cookieStoreId)) found.push(tab.cookieStoreId);
-        }
-        for (const tab of tabs) {
-          if (tab.cookieStoreId && tab.cookieStoreId !== "firefox-default" && tab.cookieStoreId !== "firefox-private") {
+          if (tab.cookieStoreId && tab.cookieStoreId !== "firefox-private") {
             found.push(tab.cookieStoreId);
           }
         }
@@ -99,10 +102,7 @@ async function findStoreIds(contextId) {
     const stores = await browser.cookies.getAllCookieStores();
     await log("getAllCookieStores returned: " + stores.map((store) => store.id + "(" + (store.tabIds || []).length + ")").join(", "));
     for (const store of stores) {
-      if (store.id && candidates.includes(store.id)) found.push(store.id);
-    }
-    for (const store of stores) {
-      if (!store.id || store.id === "firefox-default" || store.id === "firefox-private") continue;
+      if (!store.id || store.id === "firefox-private") continue;
       if (store.tabIds && store.tabIds.length) {
         found.push(store.id);
       } else {
@@ -113,112 +113,278 @@ async function findStoreIds(contextId) {
     await log("getAllCookieStores failed: " + errorText(e));
   }
 
-  const result = Array.from(new Set([...found, ...candidates, ...fallbackStores]));
-  await log("Final store IDs to try: " + result.join(", "));
-  return result;
+  const ordered = [];
+  const pushUnique = (id) => {
+    if (!ordered.includes(id)) ordered.push(id);
+  };
+  found.forEach(pushUnique);
+  fallbackStores.forEach(pushUnique);
+  candidates.forEach(pushUnique);
+  await log("Final store IDs to try: " + ordered.map((id) => id || "(default)").join(", "));
+  return ordered;
+}
+
+function parseExpirationSeconds(cookie) {
+  const raw = cookie.expires != null ? cookie.expires : cookie.expirationDate;
+  if (raw == null || raw === "" || raw === false) return { isSession: true, seconds: 0 };
+  let num = Number(raw);
+  if (!Number.isFinite(num) && typeof raw === "string") {
+    const parsedMs = Date.parse(raw);
+    if (Number.isFinite(parsedMs)) num = parsedMs / 1000;
+  }
+  if (!Number.isFinite(num) || num <= 0) return { isSession: true, seconds: 0 };
+  if (num > 1e11) num = num / 1000;
+  return { isSession: false, seconds: num };
 }
 
 function cookieDetails(cookie, fallbackUrl) {
-  if (!cookie || !cookie.name) return null;
+  if (!cookie || !cookie.name) return { details: null, host: "", reason: "missing-name" };
   const host = hostFromCookie(cookie, fallbackUrl);
-  if (!host) return null;
-  const path = cookie.path || "/";
-  const secure = !!cookie.secure;
-  const scheme = host === "localhost" || host === "127.0.0.1" ? "http" : "https";
+  if (!host) return { details: null, host: "", reason: "missing-host:" + String(cookie.name) };
+
+  const exp = parseExpirationSeconds(cookie);
+  const nowSec = Date.now() / 1000;
+  if (!exp.isSession && exp.seconds < nowSec) {
+    return {
+      details: null,
+      host,
+      reason: String(cookie.name) + "@" + host + "(expired:" + Math.round(exp.seconds) + "<now:" + Math.round(nowSec) + ")",
+    };
+  }
+
+  const name = String(cookie.name);
+  const rawDomain = String(cookie.domain || "").trim();
+  const rawPath = cookie.path ? String(cookie.path).trim() : "/";
+  const path = rawPath.startsWith("/") ? rawPath : "/" + rawPath;
+  const isHostPrefix = name.startsWith("__Host-");
+  const isSecurePrefix = name.startsWith("__Secure-");
+  const secure = isHostPrefix || isSecurePrefix ? true : !!cookie.secure;
+  const scheme = cookie.secure === false && (host === "localhost" || host === "127.0.0.1") ? "http" : "https";
+
   const details = {
     url: scheme + "://" + host + path,
-    name: String(cookie.name),
+    name,
     value: cookie.value == null ? "" : String(cookie.value),
     path,
     secure,
     httpOnly: !!cookie.httpOnly,
   };
-  if (cookie.domain && String(cookie.domain).startsWith(".")) {
+  const isDomainCookie = !isHostPrefix && (rawDomain.startsWith(".") || cookie.hostOnly === false);
+  if (isDomainCookie) {
     details.domain = host;
   }
   const ss = sameSite(cookie.sameSite);
-  if (ss) details.sameSite = ss;
-  const expires = Number(cookie.expires != null ? cookie.expires : cookie.expirationDate);
-  if (Number.isFinite(expires) && expires > 0) {
-    if (expires * 1000 < Date.now()) return null;
-    details.expirationDate = expires;
+  if (ss && (ss !== "no_restriction" || secure)) {
+    details.sameSite = ss;
   }
-  return details;
+  if (!exp.isSession) {
+    details.expirationDate = exp.seconds;
+  }
+  return { details, host, reason: "" };
 }
 
-async function setCookieWithStore(cookie, storeId, fallbackUrl) {
-  const base = cookieDetails(cookie, fallbackUrl);
-  if (!base) return { ok: false, error: "invalid cookie details" };
+async function setCookieWithStore(baseDetails, storeId) {
+  if (!baseDetails) return { ok: false, error: "invalid cookie details" };
   const attempts = [];
-  const withStore = { ...base };
-  if (storeId) withStore.storeId = storeId;
-  attempts.push(withStore);
-  const withoutDomain = { ...withStore };
-  delete withoutDomain.domain;
-  attempts.push(withoutDomain);
-  const withoutSameSite = { ...withoutDomain };
-  delete withoutSameSite.sameSite;
-  attempts.push(withoutSameSite);
+  const a1 = { ...baseDetails };
+  if (storeId) a1.storeId = storeId;
+  attempts.push(a1);
+
+  if (a1.sameSite) {
+    const a2 = { ...a1 };
+    delete a2.sameSite;
+    attempts.push(a2);
+  }
+  if (a1.domain) {
+    const a3 = { ...a1 };
+    delete a3.domain;
+    attempts.push(a3);
+    if (a3.sameSite) {
+      const a4 = { ...a3 };
+      delete a4.sameSite;
+      attempts.push(a4);
+    }
+  }
+
   let lastError = "";
   for (let i = 0; i < attempts.length; i++) {
     try {
-      await browser.cookies.set(attempts[i]);
-      return { ok: true, attempt: i + 1 };
+      const saved = await browser.cookies.set(attempts[i]);
+      if (saved && saved.name) {
+        return {
+          ok: true,
+          attempt: i + 1,
+          returnedStoreId: saved.storeId || "",
+          hostOnly: !!saved.hostOnly,
+        };
+      }
+      lastError = "cookies.set returned null";
     } catch (e) {
       lastError = errorText(e);
     }
   }
-  return { ok: false, error: lastError };
+  return { ok: false, error: lastError || "cookies.set failed" };
+}
+
+async function readBackProbeCookie(item, storeId) {
+  try {
+    const query = { url: item.details.url, name: item.details.name };
+    if (storeId) query.storeId = storeId;
+    const found = await browser.cookies.getAll(query);
+    if (found && found.length > 0) return found.length;
+    if (storeId) {
+      const alt = await browser.cookies.getAll({ name: item.details.name, domain: item.host, storeId });
+      if (alt && alt.length > 0) return alt.length;
+    }
+  } catch (e) {}
+  return 0;
+}
+
+function summarizeCookieNames(list, limit = 16) {
+  return list
+    .slice(0, limit)
+    .map((c) => c.name + (c.httpOnly ? ":H" : "") + (c.hostOnly ? ":O" : ":D"))
+    .join(", ");
+}
+
+async function verifyUrlCookies(testUrl, storeId, label) {
+  try {
+    const query = { url: testUrl };
+    if (storeId) query.storeId = storeId;
+    const matched = await browser.cookies.getAll(query);
+    await log(
+      "Verify " + label + " store=" + (storeId || "(default)") +
+      " count=" + matched.length +
+      (matched.length ? " names=[" + summarizeCookieNames(matched) + "]" : "")
+    );
+    return matched.length;
+  } catch (e) {
+    await log("Verify " + label + " failed: " + errorText(e));
+    return 0;
+  }
 }
 
 async function applyCookies(cookies, contextId, startUrl) {
-  await log("applyCookies start total=" + (cookies || []).length + " contextId=" + contextId);
-  const list = (cookies || []).filter((cookie) => cookieDetails(cookie, startUrl));
-  await log("Valid cookie details count=" + list.length + " skipped=" + ((cookies || []).length - list.length));
-  if (!list.length) return { count: 0, storeId: "", error: "" };
+  await log("applyCookies start total=" + (cookies || []).length + " contextId=" + (contextId || "(default)"));
+  const validItems = [];
+  const skippedReasons = [];
+  trackedHosts = new Set();
+
+  (cookies || []).forEach((cookie, index) => {
+    const parsed = cookieDetails(cookie, startUrl);
+    if (parsed.details) {
+      validItems.push({ index: validItems.length, rawIndex: index, details: parsed.details, host: parsed.host });
+      trackedHosts.add(parsed.host);
+    } else if (parsed.reason) {
+      skippedReasons.push(parsed.reason);
+    }
+  });
+
+  await log("Valid cookie details count=" + validItems.length + " skipped=" + skippedReasons.length);
+  if (skippedReasons.length) {
+    await log("Skipped cookies: " + skippedReasons.slice(0, 12).join(", "));
+  }
+  if (!validItems.length) return { count: 0, verifiedCount: 0, storeId: "", error: "" };
 
   const storeIds = await findStoreIds(contextId);
+  const priorityNames = ["c_user", "xs", "datr", "sb", "dbln"];
+  const probeItems = [
+    ...validItems.filter((item) => priorityNames.includes(item.details.name)),
+    ...validItems.filter((item) => !priorityNames.includes(item.details.name)),
+  ].slice(0, 5);
+
   let workingStore = null;
-  let probedCookieIndex = -1;
+  let probedItem = null;
   let applied = 0;
   let lastError = "";
 
-  const probeLimit = Math.min(5, list.length);
   for (const storeId of storeIds) {
-    for (let idx = 0; idx < probeLimit; idx++) {
-      const candidate = list[idx];
-      await log("Probing storeId=" + storeId + " idx=" + idx + " cookie=" + candidate.name + "@" + hostFromCookie(candidate, startUrl));
-      const result = await setCookieWithStore(candidate, storeId, startUrl);
+    for (const candidate of probeItems) {
+      await log("Probing storeId=" + (storeId || "(default)") + " cookie=" + candidate.details.name + "@" + candidate.host);
+      const result = await setCookieWithStore(candidate.details, storeId);
       if (result.ok) {
-        workingStore = storeId;
-        probedCookieIndex = idx;
-        applied = 1;
-        await log("Probe succeeded storeId=" + storeId + " idx=" + idx + " attempt=" + result.attempt);
-        break;
+        const readBackCount = await readBackProbeCookie(candidate, storeId);
+        if (readBackCount > 0) {
+          workingStore = storeId;
+          probedItem = candidate;
+          applied = 1;
+          await log(
+            "Probe verified storeId=" + (storeId || "(default)") +
+            " returnedStore=" + (result.returnedStoreId || "(none)") +
+            " readBack=" + readBackCount +
+            " cookie=" + candidate.details.name + "@" + candidate.host +
+            " attempt=" + result.attempt
+          );
+          break;
+        }
+        lastError = "getAll returned 0 after set (returnedStore=" + (result.returnedStoreId || "none") + ")";
+        await log("Probe verify failed storeId=" + (storeId || "(default)") + " error=" + lastError);
+      } else {
+        lastError = result.error || "";
+        await log("Probe failed storeId=" + (storeId || "(default)") + " error=" + lastError);
       }
-      lastError = result.error || "";
-      await log("Probe failed storeId=" + storeId + " idx=" + idx + " error=" + lastError);
     }
-    if (workingStore) break;
+    if (workingStore !== null) break;
   }
 
-  if (!workingStore) {
+  if (workingStore === null) {
     await log("No working cookie store found");
-    return { count: 0, storeId: "", error: lastError };
+    return { count: 0, verifiedCount: 0, storeId: "", error: lastError };
   }
 
-  const rest = list.filter((_, idx) => idx !== probedCookieIndex);
+  lastVerifiedStoreId = workingStore;
+  const rest = validItems.filter((item) => item !== probedItem);
+  const failedItems = [];
   for (let i = 0; i < rest.length; i += 25) {
     const batch = rest.slice(i, i + 25);
-    const results = await Promise.all(batch.map((cookie) => setCookieWithStore(cookie, workingStore, startUrl)));
-    const ok = results.filter((result) => result.ok).length;
+    const results = await Promise.all(batch.map((item) => setCookieWithStore(item.details, workingStore)));
+    let ok = 0;
+    results.forEach((res, idx) => {
+      if (res.ok) {
+        ok++;
+      } else {
+        const item = batch[idx];
+        failedItems.push(item.details.name + "@" + item.host + "(" + (res.error || "failed") + ")");
+      }
+    });
     const failed = results.length - ok;
-    const firstError = (results.find((result) => !result.ok) || {}).error || "";
     applied += ok;
-    await log("Batch " + (Math.floor(i / 25) + 1) + " done ok=" + ok + " failed=" + failed + " appliedSoFar=" + applied + (firstError ? " firstError=" + firstError : ""));
+    await log("Batch " + (Math.floor(i / 25) + 1) + " done ok=" + ok + " failed=" + failed + " appliedSoFar=" + applied);
   }
-  await log("applyCookies finished applied=" + applied + " validTotal=" + list.length + " storeId=" + workingStore);
-  return { count: applied, storeId: workingStore, error: "" };
+  if (failedItems.length) {
+    await log("Failed cookies: " + failedItems.slice(0, 12).join(", "));
+  }
+
+  let verifiedCount = applied;
+  let verifiedKnown = false;
+  try {
+    const inStore = await browser.cookies.getAll(workingStore ? { storeId: workingStore } : {});
+    const allStores = await browser.cookies.getAll({});
+    verifiedCount = inStore.length;
+    verifiedKnown = true;
+    await log(
+      "Verify store totals: targetStore=" + (workingStore || "(default)") +
+      " inStore=" + inStore.length +
+      " allStores=" + allStores.length +
+      (inStore.length ? " sample=[" + summarizeCookieNames(inStore, 12) + "]" : "")
+    );
+  } catch (e) {
+    await log("Verify store totals failed: " + errorText(e));
+  }
+
+  if (Array.from(trackedHosts).some((h) => h.includes("facebook.com"))) {
+    await verifyUrlCookies("https://www.facebook.com/", workingStore, "www.facebook.com");
+  }
+  if (startUrl && /^https?:\/\//i.test(startUrl)) {
+    try {
+      const startOrigin = new URL(startUrl).origin + "/";
+      await verifyUrlCookies(startOrigin, workingStore, startOrigin);
+    } catch (e) {}
+  }
+
+  const reportedCount = verifiedKnown ? Math.min(applied, verifiedCount) : applied;
+  await log("applyCookies finished set=" + applied + " verifiedInStore=" + verifiedCount + " validTotal=" + validItems.length + " storeId=" + (workingStore || "(default)"));
+  return { count: reportedCount, setCount: applied, verifiedCount, storeId: workingStore, error: "" };
 }
 
 function buildPageSpoofFnBody(cfgLiteral) {
@@ -584,20 +750,21 @@ async function handleMessage(message) {
     }
 
     const cookies = parseCookies(message);
-    await log("prepareSession cookies=" + cookies.length + " contextId=" + (message.contextId || "") + " fpRegistered=" + fpRegistered);
-    let result = { count: 0, storeId: "", error: "" };
+    await log("prepareSession cookies=" + cookies.length + " contextId=" + (message.contextId || "(default)") + " fpRegistered=" + fpRegistered);
+    let result = { count: 0, verifiedCount: 0, storeId: "", error: "" };
     if (cookies.length > 0) {
       result = await applyCookies(cookies, message.contextId || "", message.startUrl || "");
     }
     const payload = {
       type: message.type === "prepareSession" ? "sessionReady" : "cookiesDone",
       count: result.count,
+      verifiedCount: result.verifiedCount || 0,
       total: cookies.length,
-      storeId: result.storeId,
+      storeId: result.storeId || "firefox-default",
       fpRegistered,
       error: result.error,
     };
-    await log("Sending " + payload.type + " count=" + payload.count + "/" + payload.total + " fp=" + fpRegistered);
+    await log("Sending " + payload.type + " count=" + payload.count + "/" + payload.total + " verified=" + payload.verifiedCount + " fp=" + fpRegistered);
     await replyHost(payload);
   } catch (e) {
     await log("prepareSession failed: " + errorText(e));
@@ -646,6 +813,36 @@ function connect() {
     port = null;
     setTimeout(connect, 800);
   }
+}
+
+if (browser.tabs && browser.tabs.onUpdated) {
+  browser.tabs.onUpdated.addListener(async (_tabId, changeInfo, tab) => {
+    try {
+      if (changeInfo.status !== "complete" && !changeInfo.url) return;
+      const rawUrl = (tab && tab.url) || changeInfo.url || "";
+      if (!/^https?:\/\//i.test(rawUrl)) return;
+      const parsed = new URL(rawUrl);
+      const host = parsed.hostname.toLowerCase();
+      const matchesTracked = Array.from(trackedHosts).some(
+        (h) => host === h || host.endsWith("." + h) || h.endsWith("." + host)
+      );
+      if (!matchesTracked) return;
+      const navKey = parsed.origin + "|" + (tab.cookieStoreId || "") + "|" + (changeInfo.status || "");
+      if (navKey === lastLoggedNavKey) return;
+      lastLoggedNavKey = navKey;
+      const storeToQuery = (tab && tab.cookieStoreId) || lastVerifiedStoreId || undefined;
+      const found = await browser.cookies.getAll({
+        url: parsed.origin + parsed.pathname,
+        ...(storeToQuery ? { storeId: storeToQuery } : {}),
+      });
+      await log(
+        "Nav cookie check origin=" + parsed.origin +
+        " tabStore=" + ((tab && tab.cookieStoreId) || "(none)") +
+        " matched=" + found.length +
+        (found.length ? " names=[" + summarizeCookieNames(found) + "]" : "")
+      );
+    } catch (e) {}
+  });
 }
 
 connect();
