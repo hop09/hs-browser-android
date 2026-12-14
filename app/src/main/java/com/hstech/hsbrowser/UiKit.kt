@@ -35,6 +35,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import androidx.core.content.res.ResourcesCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
@@ -66,6 +67,40 @@ object UiKit {
     val roseTint = Color.rgb(255, 228, 230)
     val slate = Color.rgb(71, 85, 105)
     val slateTint = Color.rgb(241, 245, 249)
+
+    // Obsidian architectural console tokens (used for Login / Register)
+    val obsidian = Color.rgb(9, 13, 12)          // #090D0C
+    val obsidianSurface = Color.rgb(16, 22, 20)  // #101614
+    val obsidianBorder = Color.rgb(34, 48, 43)   // #22302B
+    val obsidianText = Color.rgb(238, 244, 241)  // #EEF4F1
+    val obsidianMuted = Color.rgb(130, 148, 141) // #82948D
+    val signalEmerald = Color.rgb(16, 185, 129)  // #10B981
+    val signalInk = Color.rgb(4, 28, 19)         // #041C13
+
+    private var cachedDisplayFont: Typeface? = null
+    private var cachedBodyFont: Typeface? = null
+    private var cachedMonoFont: Typeface? = null
+
+    fun displayFont(context: Context, bold: Boolean = true): Typeface {
+        val base = cachedDisplayFont ?: runCatching {
+            ResourcesCompat.getFont(context, R.font.space_grotesk)
+        }.getOrNull()?.also { cachedDisplayFont = it } ?: Typeface.DEFAULT
+        return Typeface.create(base, if (bold) Typeface.BOLD else Typeface.NORMAL)
+    }
+
+    fun bodyFont(context: Context, bold: Boolean = false): Typeface {
+        val base = cachedBodyFont ?: runCatching {
+            ResourcesCompat.getFont(context, R.font.plus_jakarta_sans)
+        }.getOrNull()?.also { cachedBodyFont = it } ?: Typeface.DEFAULT
+        return Typeface.create(base, if (bold) Typeface.BOLD else Typeface.NORMAL)
+    }
+
+    fun monoFont(context: Context, bold: Boolean = false): Typeface {
+        val base = cachedMonoFont ?: runCatching {
+            ResourcesCompat.getFont(context, R.font.jetbrains_mono)
+        }.getOrNull()?.also { cachedMonoFont = it } ?: Typeface.MONOSPACE
+        return Typeface.create(base, if (bold) Typeface.BOLD else Typeface.NORMAL)
+    }
 
     enum class IconKind {
         HOME, PROFILES, SYNC, DETAILS, USER, BELL, MENU, BACK, FORWARD,
@@ -141,10 +176,11 @@ object UiKit {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
         setTextColor(color)
         typeface = when {
-            mono -> Typeface.MONOSPACE
-            bold -> Typeface.create("sans-serif", Typeface.BOLD)
-            medium -> Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            else -> Typeface.create("sans-serif", Typeface.NORMAL)
+            mono -> monoFont(context, bold = bold)
+            bold && sizeSp >= 16f -> displayFont(context, bold = true)
+            bold -> bodyFont(context, bold = true)
+            medium -> bodyFont(context, bold = false)
+            else -> bodyFont(context, bold = false)
         }
         includeFontPadding = false
     }
@@ -202,8 +238,9 @@ object UiKit {
             text = label
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setTextColor(Color.WHITE)
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            background = emeraldPill(context, 16)
+            typeface = displayFont(context, bold = true)
+            letterSpacing = 0.02f
+            background = emeraldPill(context, 10)
             isAllCaps = false
             stateListAnimator = null
             minHeight = dp(context, 48)
@@ -216,10 +253,10 @@ object UiKit {
             text = label
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             setTextColor(textColor)
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            typeface = bodyFont(context, bold = true)
             background = RippleDrawable(
                 ColorStateList.valueOf(Color.argb(24, 17, 23, 22)),
-                rounded(context, fill, border, 14, 1),
+                rounded(context, fill, border, 10, 1),
                 null,
             )
             isAllCaps = false

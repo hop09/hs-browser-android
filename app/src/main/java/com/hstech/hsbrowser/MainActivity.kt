@@ -151,149 +151,43 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showLogin(initialRegister: Boolean = false) {
-        var registerMode = initialRegister
-        val root = FrameLayout(this)
-        root.addView(
-            UiKit.AmbientBackdropView(this, topBias = true),
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
-        )
-        val scroll = ScrollView(this).apply { isFillViewport = true }
-        val column = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(26), dp(20), dp(28))
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
         }
-
-        // Brand Hero Card in HS Emerald Gradient
-        val hero = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = UiKit.emeraldHero(this@MainActivity, 24)
-            elevation = dp(8).toFloat()
-            setPadding(dp(20), dp(22), dp(20), dp(22))
-        }
-        val logoBadge = FrameLayout(this).apply {
-            background = UiKit.rounded(this@MainActivity, Color.argb(38, 255, 255, 255), Color.argb(65, 255, 255, 255), 16, 1)
-            layoutParams = LinearLayout.LayoutParams(dp(60), dp(60))
-            addView(UiKit.text(this@MainActivity, "HS", 24f, Color.WHITE, bold = true).apply {
-                layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
-            })
-        }
-        hero.addView(logoBadge)
-        val heroTitle = UiKit.text(this@MainActivity, if (registerMode) "Create Account" else "Welcome Back", 22f, Color.WHITE, bold = true)
-        hero.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), 0, 0, 0)
-            addView(UiKit.text(this@MainActivity, "HS BROWSER", 11f, Color.argb(210, 232, 245, 239), bold = true, mono = true))
-            addView(heroTitle.apply { setPadding(0, dp(4), 0, 0) })
-            addView(UiKit.text(this@MainActivity, "Synced profiles & cookies on mobile", 12.5f, Color.argb(225, 255, 255, 255)).apply {
-                setPadding(0, dp(3), 0, 0)
-            })
-        })
-        column.addView(hero)
-        column.addView(UiKit.spacer(this, 18))
-
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = UiKit.glassCard(this@MainActivity, 24)
-            elevation = dp(4).toFloat()
-            setPadding(dp(18), dp(18), dp(18), dp(20))
-        }
-
-        val username = UiKit.input(this, "Username")
-        val email = UiKit.input(this, "Email").apply {
-            visibility = if (registerMode) View.VISIBLE else View.GONE
-        }
-        val password = UiKit.input(this, "Password", password = true)
-        val errorText = UiKit.text(this, "", 12f, UiKit.rose).apply {
-            visibility = View.GONE
-            setPadding(0, dp(10), 0, 0)
-        }
-        val loading = UiKit.spinner(this, 34).apply {
-            visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                topMargin = dp(12)
-            }
-        }
-        val actionBtn = UiKit.primaryButton(this, if (registerMode) "Create Account" else "Login").apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)).apply {
-                topMargin = dp(16)
-            }
-        }
-
-        val modeSwitch = UiKit.AnimatedPillSwitch(this, listOf("Login", "Create account"), if (registerMode) 1 else 0) { idx ->
-            registerMode = idx == 1
-            email.visibility = if (registerMode) View.VISIBLE else View.GONE
-            if (registerMode) UiKit.animateIn(email, 0, 8)
-            heroTitle.text = if (registerMode) "Create Account" else "Welcome Back"
-            actionBtn.text = if (registerMode) "Create Account" else "Login"
-            errorText.visibility = View.GONE
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46)).apply {
-                bottomMargin = dp(10)
-            }
-        }
-
-        card.addView(modeSwitch)
-        card.addView(username)
-        card.addView(email)
-        card.addView(password)
-        card.addView(errorText)
-        card.addView(loading)
-        card.addView(actionBtn)
-
-        actionBtn.setOnClickListener {
-            val u = username.text.toString().trim()
-            val e = email.text.toString().trim()
-            val p = password.text.toString()
-            if (u.isBlank() || p.isBlank() || (registerMode && e.isBlank())) {
-                errorText.text = "Please fill all required fields."
-                errorText.visibility = View.VISIBLE
-                return@setOnClickListener
-            }
-            errorText.visibility = View.GONE
-            actionBtn.isEnabled = false
-            actionBtn.text = "Please wait..."
-            loading.visibility = View.VISIBLE
-            runAsync(
-                work = {
-                    if (registerMode) {
-                        api.register(u, e, p)
-                    }
-                    api.login(u, p)
-                },
-                done = {
-                    profiles = api.cachedProfiles()
-                    currentTab = Tab.HOME
-                    showShell()
-                    loadProfiles()
-                },
-                fail = { err ->
-                    actionBtn.isEnabled = true
-                    actionBtn.text = if (registerMode) "Create Account" else "Login"
-                    loading.visibility = View.GONE
-                    errorText.text = err.message ?: "Authentication failed"
-                    errorText.visibility = View.VISIBLE
-                },
-            )
-        }
-
-        column.addView(card)
-        column.addView(
-            UiKit.text(this, "Uses your hbrowser.app account • Mobile launches are read-only", 12f, UiKit.muted).apply {
-                gravity = Gravity.CENTER
-                setPadding(0, dp(18), 0, 0)
+        val (root, insetTargets) = AuthScreen.build(
+            context = this,
+            initialRegister = initialRegister,
+            onSubmit = { registerMode, u, e, p, onError, onReset ->
+                runAsync(
+                    work = {
+                        if (registerMode) {
+                            api.register(u, e, p)
+                        }
+                        api.login(u, p)
+                    },
+                    done = {
+                        profiles = api.cachedProfiles()
+                        currentTab = Tab.HOME
+                        showShell()
+                        loadProfiles()
+                    },
+                    fail = { err ->
+                        onReset()
+                        onError(err.message ?: "Authentication failed")
+                    },
+                )
             },
         )
-        scroll.addView(column)
-        root.addView(scroll)
         setContentView(root)
-        UiKit.applySystemInsets(column, column)
-        UiKit.animateIn(hero, 0)
-        UiKit.animateIn(card, 70)
+        UiKit.applySystemInsets(insetTargets.first, insetTargets.second)
     }
 
     private fun showShell() {
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = true
+            isAppearanceLightNavigationBars = true
+        }
         val shellFrame = FrameLayout(this)
         shellFrame.addView(
             UiKit.AmbientBackdropView(this, topBias = true),
@@ -301,6 +195,8 @@ class MainActivity : AppCompatActivity() {
         )
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
 
@@ -318,27 +214,34 @@ class MainActivity : AppCompatActivity() {
 
         // Bottom 5-slot Bar matching the reference layout (Home, Profiles, Center Sync FAB, Details, Profile)
         val bottomWrap = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = UiKit.rounded(this@MainActivity, Color.argb(248, 255, 255, 255), UiKit.border, 0, 0)
-            elevation = dp(10).toFloat()
+            background = UiKit.rounded(this@MainActivity, Color.argb(250, 255, 255, 255), UiKit.border, 0, 0)
+            elevation = dp(8).toFloat()
             setPadding(dp(8), dp(10), dp(8), dp(10))
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
-                topMargin = dp(14)
+                topMargin = dp(18)
             }
         }
 
         val slotMap = linkedMapOf<Tab, Pair<ImageView, TextView>>()
         fun makeNavSlot(tab: Tab, label: String, icon: UiKit.IconKind): LinearLayout {
             val iv = ImageView(this).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
+                layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                }
             }
             val tv = UiKit.text(this, label, 10.5f, UiKit.muted, medium = true).apply {
                 maxLines = 1
+                gravity = Gravity.CENTER
+                textAlignment = View.TEXT_ALIGNMENT_CENTER
                 setPadding(0, dp(4), 0, 0)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             }
             slotMap[tab] = iv to tv
             return LinearLayout(this).apply {
@@ -357,14 +260,14 @@ class MainActivity : AppCompatActivity() {
         bar.addView(makeNavSlot(Tab.PROFILES, "Profiles", UiKit.IconKind.PROFILES))
         // Center spacer reserved for floating emerald Sync button
         bar.addView(View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
+            layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f)
         })
         bar.addView(makeNavSlot(Tab.DETAILS, "Details", UiKit.IconKind.DETAILS))
         bar.addView(makeNavSlot(Tab.ACCOUNT, "Profile", UiKit.IconKind.USER))
 
         val fab = FrameLayout(this).apply {
             background = UiKit.emeraldPill(this@MainActivity, 27)
-            elevation = dp(6).toFloat()
+            elevation = dp(14).toFloat()
             layoutParams = FrameLayout.LayoutParams(dp(54), dp(54), Gravity.TOP or Gravity.CENTER_HORIZONTAL)
             val icon = ImageView(this@MainActivity).apply {
                 setImageDrawable(UiKit.vectorIcon(this@MainActivity, UiKit.IconKind.SYNC, Color.WHITE, 22))
@@ -376,12 +279,13 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { loadProfiles() }
         }
 
+        bottomWrap.addView(bar)
         bottomWrap.addView(UiKit.dividerView(this).apply {
+            elevation = dp(9).toFloat()
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1), Gravity.TOP).apply {
-                topMargin = dp(12)
+                topMargin = dp(18)
             }
         })
-        bottomWrap.addView(bar)
         bottomWrap.addView(fab)
         navSlots = slotMap
         root.addView(bottomWrap)
@@ -952,7 +856,7 @@ class MainActivity : AppCompatActivity() {
                 setPadding(0, dp(2), 0, 0)
             })
         })
-        userRow.addView(UiKit.badge(this, "v1.0.8", UiKit.emerald, UiKit.emeraldTint))
+        userRow.addView(UiKit.badge(this, "v1.0.9", UiKit.emerald, UiKit.emeraldTint))
         accountCard.addView(userRow)
 
         val logoutBtn = UiKit.softButton(this, "Logout", UiKit.rose, UiKit.roseTint).apply {

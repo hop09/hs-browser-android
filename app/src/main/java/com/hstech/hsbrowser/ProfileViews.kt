@@ -23,6 +23,8 @@ import androidx.recyclerview.widget.RecyclerView
  * Reusable card adapters, Profile Details categorized cards, and bottom-sheet modals
  * aligned with the reference layout in HS Browser's emerald theme.
  */
+private fun dp(context: Context, value: Int): Int = UiKit.dp(context, value)
+
 class ProfileAdapter(
     private val onSelect: (Profile) -> Unit,
     private val onLaunch: (Profile) -> Unit,

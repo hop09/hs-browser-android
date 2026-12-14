@@ -535,9 +535,8 @@ class BrowserActivity : AppCompatActivity() {
         // Use standard firefox-default cookie context for reliable WebExtension cookies.set delivery;
         // cross-profile isolation is enforced above via StorageController.clearData on profile switches.
         // Start in Mobile view by default; user can switch to Desktop view anytime from the top pill or sidebar.
-        val settings = GeckoSessionSettings.Builder()
+        val settingsBuilder = GeckoSessionSettings.Builder()
             .userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_MOBILE)
-            .userAgentOverride(if (tweaksState.forceMobileUa) null else resolved.userAgent)
             .allowJavascript(tweaksState.allowJavascript)
             .useTrackingProtection(tweaksState.trackingProtection)
             .viewportMode(
@@ -547,7 +546,10 @@ class BrowserActivity : AppCompatActivity() {
                     GeckoSessionSettings.VIEWPORT_MODE_MOBILE
                 },
             )
-            .build()
+        if (!tweaksState.forceMobileUa) {
+            settingsBuilder.userAgentOverride(resolved.userAgent)
+        }
+        val settings = settingsBuilder.build()
 
         updateViewModePill()
 

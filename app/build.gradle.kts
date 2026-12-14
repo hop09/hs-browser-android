@@ -12,8 +12,8 @@ android {
         applicationId = "com.hstech.hsbrowser"
         minSdk = 24
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.0.8"
+        versionCode = 10
+        versionName = "1.0.9"
     }
 
     buildTypes {
@@ -50,4 +50,5 @@ dependencies {
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
     implementation("org.mozilla.geckoview:geckoview:140.0.20250707120347")
+    testImplementation("junit:junit:4.13.2")
 }
