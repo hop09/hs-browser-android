@@ -47,7 +47,8 @@ class ProfileAdapter(
         val ctx = parent.context
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = UiKit.rounded(ctx, UiKit.cardBg, UiKit.border, 18, 1)
+            background = UiKit.glassCard(ctx, 20)
+            elevation = dp(ctx, 2).toFloat()
             setPadding(dp(ctx, 14), dp(ctx, 14), dp(ctx, 14), dp(ctx, 14))
             layoutParams = RecyclerView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -262,7 +263,8 @@ object ProfileSheets {
         val (activeCount, totalCount) = profile.readinessScore()
         val summaryCard = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = UiKit.rounded(context, UiKit.cardBg, UiKit.border, 20, 1)
+            background = UiKit.glassCard(context, 22)
+            elevation = dp(context, 3).toFloat()
             setPadding(dp(context, 18), dp(context, 18), dp(context, 18), dp(context, 18))
         }
 
@@ -363,7 +365,8 @@ object ProfileSheets {
 
         val categoriesCard = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = UiKit.rounded(context, UiKit.cardBg, UiKit.border, 20, 1)
+            background = UiKit.glassCard(context, 22)
+            elevation = dp(context, 2).toFloat()
             setPadding(dp(context, 14), dp(context, 8), dp(context, 14), dp(context, 8))
         }
 

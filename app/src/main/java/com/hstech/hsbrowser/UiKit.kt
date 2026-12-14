@@ -1,5 +1,6 @@
 package com.hstech.hsbrowser
 
+import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
@@ -7,9 +8,12 @@ import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
@@ -21,6 +25,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.Button
@@ -65,7 +70,8 @@ object UiKit {
     enum class IconKind {
         HOME, PROFILES, SYNC, DETAILS, USER, BELL, MENU, BACK, FORWARD,
         FILTER, MORE, SHARE, DELETE, LAUNCH, LOCK, GLOBE, SHIELD, CPU,
-        CLOCK, CHEVRON_RIGHT, CLOSE, RELOAD, WINDOWS, MAC, LINUX, ANDROID, BROWSER
+        CLOCK, CHEVRON_RIGHT, CLOSE, RELOAD, WINDOWS, MAC, LINUX, ANDROID, BROWSER,
+        BOOKMARK, STAR, COOKIE, DESKTOP, PHONE, SLIDERS, COPY, PLUS, EYE
     }
 
     fun dp(context: Context, value: Int): Int = (value * context.resources.displayMetrics.density).toInt()
@@ -86,12 +92,20 @@ object UiKit {
         }
     }
 
-    fun emeraldHero(context: Context, radiusDp: Int = 22): GradientDrawable = GradientDrawable(
+    fun glassCard(context: Context, radiusDp: Int = 20): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = dpf(context, radiusDp.toFloat())
+        setColor(Color.argb(236, 255, 255, 255))
+        setStroke(dp(context, 1).coerceAtLeast(1), Color.argb(210, 232, 239, 246))
+    }
+
+    fun emeraldHero(context: Context, radiusDp: Int = 24): GradientDrawable = GradientDrawable(
         GradientDrawable.Orientation.TL_BR,
-        intArrayOf(Color.rgb(26, 173, 128), emerald2, emeraldDeep),
+        intArrayOf(Color.rgb(34, 193, 144), emerald2, Color.rgb(12, 92, 68)),
     ).apply {
         shape = GradientDrawable.RECTANGLE
         cornerRadius = dpf(context, radiusDp.toFloat())
+        setStroke(dp(context, 1).coerceAtLeast(1), Color.argb(90, 255, 255, 255))
     }
 
     fun emeraldPill(context: Context, radiusDp: Int = 24): Drawable {
@@ -342,11 +356,191 @@ object UiKit {
         }
     }
 
+    /** Soft animated pastel atmospheric aura backdrop aligned with the reference UI. */
+    class AmbientBackdropView(
+        context: Context,
+        private val topBias: Boolean = true,
+    ) : View(context) {
+        private val orbPaint1 = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val orbPaint2 = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val orbPaint3 = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val m1 = Matrix()
+        private val m2 = Matrix()
+        private val m3 = Matrix()
+        private var phase = 0f
+        private var animator: ValueAnimator? = null
+        private var cx1 = 0f
+        private var cy1 = 0f
+        private var cx2 = 0f
+        private var cy2 = 0f
+        private var cx3 = 0f
+        private var cy3 = 0f
+        private val drift = dpf(context, 18f)
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (w <= 0 || h <= 0) return
+            val yScale = if (topBias) 1f else 0.7f
+            cx1 = w * 0.16f
+            cy1 = h * 0.10f * yScale
+            val r1 = (w * 0.72f).coerceAtLeast(120f)
+            orbPaint1.shader = RadialGradient(
+                0f, 0f, r1,
+                intArrayOf(Color.argb(64, 17, 184, 132), Color.argb(24, 52, 211, 153), Color.TRANSPARENT),
+                floatArrayOf(0f, 0.52f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+
+            cx2 = w * 0.86f
+            cy2 = h * 0.16f * yScale
+            val r2 = (w * 0.68f).coerceAtLeast(120f)
+            orbPaint2.shader = RadialGradient(
+                0f, 0f, r2,
+                intArrayOf(Color.argb(58, 56, 189, 248), Color.argb(20, 125, 211, 252), Color.TRANSPARENT),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+
+            cx3 = w * 0.52f
+            cy3 = h * 0.30f * yScale
+            val r3 = (w * 0.60f).coerceAtLeast(120f)
+            orbPaint3.shader = RadialGradient(
+                0f, 0f, r3,
+                intArrayOf(Color.argb(38, 139, 92, 246), Color.argb(12, 167, 139, 250), Color.TRANSPARENT),
+                floatArrayOf(0f, 0.52f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            canvas.drawColor(bgCanvas)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+
+            val sinA = kotlin.math.sin(phase * Math.PI * 2.0).toFloat()
+            val cosA = kotlin.math.cos(phase * Math.PI * 2.0).toFloat()
+
+            m1.setTranslate(cx1 + drift * sinA, cy1 + drift * 0.6f * cosA)
+            orbPaint1.shader?.setLocalMatrix(m1)
+            canvas.drawRect(0f, 0f, w, h, orbPaint1)
+
+            m2.setTranslate(cx2 - drift * 0.8f * cosA, cy2 + drift * 0.8f * sinA)
+            orbPaint2.shader?.setLocalMatrix(m2)
+            canvas.drawRect(0f, 0f, w, h, orbPaint2)
+
+            m3.setTranslate(cx3 + drift * 0.6f * cosA, cy3 - drift * 0.5f * sinA)
+            orbPaint3.shader?.setLocalMatrix(m3)
+            canvas.drawRect(0f, 0f, w, h, orbPaint3)
+        }
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            startLoop()
+        }
+
+        override fun onDetachedFromWindow() {
+            stopLoop()
+            super.onDetachedFromWindow()
+        }
+
+        override fun onVisibilityChanged(changedView: View, visibility: Int) {
+            super.onVisibilityChanged(changedView, visibility)
+            if (visibility == VISIBLE) startLoop() else stopLoop()
+        }
+
+        private fun startLoop() {
+            if (animator != null || visibility != VISIBLE) return
+            animator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 9000L
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.RESTART
+                interpolator = AccelerateDecelerateInterpolator()
+                addUpdateListener {
+                    phase = it.animatedValue as Float
+                    postInvalidateOnAnimation()
+                }
+                start()
+            }
+        }
+
+        private fun stopLoop() {
+            animator?.cancel()
+            animator = null
+        }
+    }
+
+    /** Crisp animated toggle pill for GeckoView sidebar controls. */
+    class AnimatedSwitch(
+        context: Context,
+        initialChecked: Boolean = false,
+        private val onToggle: (Boolean) -> Unit,
+    ) : FrameLayout(context) {
+        private val track = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dpf(context, 13f)
+        }
+        private val thumb = View(context).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.WHITE)
+            }
+            elevation = dpf(context, 2f)
+        }
+        private val trackOff = Color.rgb(203, 213, 225)
+        private val trackOn = emerald2
+        private val eval = ArgbEvaluator()
+        private val wPx = dp(context, 46)
+        private val hPx = dp(context, 26)
+        private val thumbSize = dp(context, 20)
+        private val pad = dp(context, 3)
+
+        var checked: Boolean = initialChecked
+            private set
+
+        init {
+            layoutParams = LinearLayout.LayoutParams(wPx, hPx)
+            background = track
+            addView(thumb, LayoutParams(thumbSize, thumbSize, Gravity.CENTER_VERTICAL))
+            applyVisual(if (checked) 1f else 0f)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                setChecked(!checked, animate = true)
+                onToggle(checked)
+            }
+        }
+
+        fun setChecked(next: Boolean, animate: Boolean = true) {
+            checked = next
+            val target = if (next) 1f else 0f
+            if (!animate) {
+                applyVisual(target)
+                return
+            }
+            val start = if (next) 0f else 1f
+            ValueAnimator.ofFloat(start, target).apply {
+                duration = 200
+                interpolator = OvershootInterpolator(1.15f)
+                addUpdateListener { applyVisual((it.animatedValue as Float).coerceIn(0f, 1f)) }
+                start()
+            }
+        }
+
+        private fun applyVisual(progress: Float) {
+            val col = eval.evaluate(progress, trackOff, trackOn) as Int
+            track.setColor(col)
+            val travel = (wPx - thumbSize - pad * 2).toFloat()
+            thumb.translationX = pad + travel * progress
+        }
+    }
+
     /** Sliding segmented pill bar matching the reference UI's All / Income / Expense toggle. */
     class AnimatedPillSwitch(
         context: Context,
         private val labels: List<String>,
         initialIndex: Int = 0,
+        textSizeSp: Float = 12.5f,
         private val onSelect: (Int) -> Unit,
     ) : FrameLayout(context) {
         private val pillIndicator = View(context)
@@ -372,7 +566,7 @@ object UiKit {
             addView(row)
 
             labels.forEachIndexed { idx, label ->
-                val btn = text(context, label, 12.5f, if (idx == selectedIndex) Color.WHITE else muted, bold = true).apply {
+                val btn = text(context, label, textSizeSp, if (idx == selectedIndex) Color.WHITE else muted, bold = true).apply {
                     gravity = Gravity.CENTER
                     maxLines = 1
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
@@ -642,6 +836,82 @@ object UiKit {
                 c.drawRoundRect(RectF(p(5.5f, 1f), p(10.5f, 1f), p(18.5f, 1f), p(19f, 1f)), p(2f, 1f), p(2f, 1f), stroke)
                 c.drawLine(p(8f, 1f), p(5.8f, 1f), p(6.5f, 1f), p(3.5f, 1f), stroke)
                 c.drawLine(p(16f, 1f), p(5.8f, 1f), p(17.5f, 1f), p(3.5f, 1f), stroke)
+            }
+            IconKind.BOOKMARK -> {
+                val path = Path().apply {
+                    moveTo(p(6f, 1f), p(3.5f, 1f))
+                    lineTo(p(18f, 1f), p(3.5f, 1f))
+                    lineTo(p(18f, 1f), p(20.5f, 1f))
+                    lineTo(p(12f, 1f), p(15.5f, 1f))
+                    lineTo(p(6f, 1f), p(20.5f, 1f))
+                    close()
+                }
+                c.drawPath(path, stroke)
+            }
+            IconKind.STAR -> {
+                val path = Path().apply {
+                    moveTo(p(12f, 1f), p(3f, 1f))
+                    lineTo(p(14.7f, 1f), p(8.6f, 1f))
+                    lineTo(p(20.8f, 1f), p(9.5f, 1f))
+                    lineTo(p(16.4f, 1f), p(13.8f, 1f))
+                    lineTo(p(17.4f, 1f), p(19.9f, 1f))
+                    lineTo(p(12f, 1f), p(17f, 1f))
+                    lineTo(p(6.6f, 1f), p(19.9f, 1f))
+                    lineTo(p(7.6f, 1f), p(13.8f, 1f))
+                    lineTo(p(3.2f, 1f), p(9.5f, 1f))
+                    lineTo(p(9.3f, 1f), p(8.6f, 1f))
+                    close()
+                }
+                c.drawPath(path, stroke)
+            }
+            IconKind.COOKIE -> {
+                c.drawCircle(p(12f, 1f), p(12f, 1f), p(8.5f, 1f), stroke)
+                c.drawCircle(p(9.2f, 1f), p(9.2f, 1f), p(1.3f, 1f), fill)
+                c.drawCircle(p(14.5f, 1f), p(9.8f, 1f), p(1.2f, 1f), fill)
+                c.drawCircle(p(10.5f, 1f), p(14.8f, 1f), p(1.3f, 1f), fill)
+                c.drawCircle(p(15f, 1f), p(14.6f, 1f), p(1.1f, 1f), fill)
+            }
+            IconKind.DESKTOP -> {
+                c.drawRoundRect(RectF(p(3f, 1f), p(4f, 1f), p(21f, 1f), p(16f, 1f)), p(2f, 1f), p(2f, 1f), stroke)
+                c.drawLine(p(8f, 1f), p(20f, 1f), p(16f, 1f), p(20f, 1f), stroke)
+                c.drawLine(p(12f, 1f), p(16f, 1f), p(12f, 1f), p(20f, 1f), stroke)
+            }
+            IconKind.PHONE -> {
+                c.drawRoundRect(RectF(p(7f, 1f), p(2.8f, 1f), p(17f, 1f), p(21.2f, 1f)), p(2.4f, 1f), p(2.4f, 1f), stroke)
+                c.drawCircle(p(12f, 1f), p(18f, 1f), p(0.9f, 1f), fill)
+            }
+            IconKind.SLIDERS -> {
+                c.drawLine(p(4f, 1f), p(7f, 1f), p(20f, 1f), p(7f, 1f), stroke)
+                c.drawCircle(p(9f, 1f), p(7f, 1f), p(2f, 1f), fill)
+                c.drawLine(p(4f, 1f), p(12f, 1f), p(20f, 1f), p(12f, 1f), stroke)
+                c.drawCircle(p(15f, 1f), p(12f, 1f), p(2f, 1f), fill)
+                c.drawLine(p(4f, 1f), p(17f, 1f), p(20f, 1f), p(17f, 1f), stroke)
+                c.drawCircle(p(10f, 1f), p(17f, 1f), p(2f, 1f), fill)
+            }
+            IconKind.COPY -> {
+                c.drawRoundRect(RectF(p(8.5f, 1f), p(8.5f, 1f), p(19.5f, 1f), p(19.5f, 1f)), p(2f, 1f), p(2f, 1f), stroke)
+                val back = Path().apply {
+                    moveTo(p(15.5f, 1f), p(8.5f, 1f))
+                    lineTo(p(15.5f, 1f), p(5f, 1f))
+                    lineTo(p(5f, 1f), p(5f, 1f))
+                    lineTo(p(5f, 1f), p(15.5f, 1f))
+                    lineTo(p(8.5f, 1f), p(15.5f, 1f))
+                }
+                c.drawPath(back, stroke)
+            }
+            IconKind.PLUS -> {
+                c.drawLine(p(12f, 1f), p(5f, 1f), p(12f, 1f), p(19f, 1f), stroke)
+                c.drawLine(p(5f, 1f), p(12f, 1f), p(19f, 1f), p(12f, 1f), stroke)
+            }
+            IconKind.EYE -> {
+                val eye = Path().apply {
+                    moveTo(p(2.5f, 1f), p(12f, 1f))
+                    quadTo(p(12f, 1f), p(5f, 1f), p(21.5f, 1f), p(12f, 1f))
+                    quadTo(p(12f, 1f), p(19f, 1f), p(2.5f, 1f), p(12f, 1f))
+                    close()
+                }
+                c.drawPath(eye, stroke)
+                c.drawCircle(p(12f, 1f), p(12f, 1f), p(2.6f, 1f), stroke)
             }
         }
         return BitmapDrawable(context.resources, bmp)

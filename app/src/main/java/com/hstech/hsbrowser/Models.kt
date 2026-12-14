@@ -13,6 +13,12 @@ data class SharedEntry(
     val permission: String,
 )
 
+data class BookmarkItem(
+    val name: String,
+    val url: String,
+    val folder: String = "",
+)
+
 data class Profile(
     val id: String,
     val name: String,
@@ -404,5 +410,74 @@ object ProfileParser {
             }
         }
         return null
+    }
+}
+
+object BookmarkParser {
+    fun fromChromiumBytes(bytes: ByteArray): List<BookmarkItem> {
+        val text = bytes.toString(Charsets.UTF_8).trim()
+        if (text.isEmpty()) return emptyList()
+        val root = runCatching { JSONObject(text) }.getOrNull() ?: return emptyList()
+        val roots = root.optJSONObject("roots") ?: return emptyList()
+        val out = mutableListOf<BookmarkItem>()
+        val seenUrls = HashSet<String>()
+
+        fun normalizeUrl(raw: String): String {
+            val clean = raw.trim()
+            if (clean.isBlank()) return ""
+            return if (clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)) {
+                clean
+            } else ""
+        }
+
+        fun visitNode(node: JSONObject?, folderPath: String) {
+            if (node == null || out.size >= 200) return
+            val type = node.optString("type").lowercase(Locale.US)
+            val title = ProfileParser.optCleanString(node, "name")
+            if (type == "url") {
+                val url = normalizeUrl(node.optString("url"))
+                if (url.isNotBlank() && seenUrls.add(url)) {
+                    val label = title.ifBlank { runCatching { java.net.URI(url).host ?: url }.getOrElse { url } }
+                    out += BookmarkItem(label, url, folderPath)
+                }
+                return
+            }
+            val children = node.optJSONArray("children") ?: return
+            val nextFolder = when {
+                folderPath.isBlank() && (title.equals("Bookmarks bar", true) || title.isBlank()) -> ""
+                folderPath.isBlank() -> title
+                title.isBlank() -> folderPath
+                else -> "$folderPath / $title"
+            }
+            for (i in 0 until children.length()) {
+                visitNode(children.optJSONObject(i), nextFolder)
+            }
+        }
+
+        visitNode(roots.optJSONObject("bookmark_bar"), "")
+        visitNode(roots.optJSONObject("other"), "Other")
+        visitNode(roots.optJSONObject("synced"), "Mobile")
+        return out
+    }
+
+    fun fromMetadata(raw: JSONObject): List<BookmarkItem> {
+        val arr = raw.optJSONArray("bookmarks") ?: return emptyList()
+        val out = mutableListOf<BookmarkItem>()
+        val seenUrls = HashSet<String>()
+        for (i in 0 until arr.length()) {
+            if (out.size >= 200) break
+            val obj = arr.optJSONObject(i) ?: continue
+            val rawUrl = ProfileParser.optCleanString(obj, "url")
+            if (rawUrl.isBlank()) continue
+            val url = if (rawUrl.startsWith("http://", true) || rawUrl.startsWith("https://", true)) {
+                rawUrl
+            } else "https://$rawUrl"
+            if (!seenUrls.add(url)) continue
+            val name = ProfileParser.optCleanString(obj, "name")
+                .ifBlank { runCatching { java.net.URI(url).host ?: url }.getOrElse { url } }
+            val folder = ProfileParser.optCleanString(obj, "folder")
+            out += BookmarkItem(name, url, folder)
+        }
+        return out
     }
 }

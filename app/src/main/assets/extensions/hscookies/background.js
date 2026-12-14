@@ -730,8 +730,61 @@ async function replyHost(payload) {
   } catch (e) {}
 }
 
+async function handleGetCookies(message) {
+  try {
+    const storeId = (message && message.storeId) || lastVerifiedStoreId || "firefox-default";
+    let list = await browser.cookies.getAll({ storeId });
+    if (!list || !list.length) {
+      list = await browser.cookies.getAll({});
+    }
+    const mapped = (list || []).slice(0, 400).map((c) => ({
+      name: String(c.name || ""),
+      domain: String(c.domain || ""),
+      path: String(c.path || "/"),
+      value: c.value == null ? "" : String(c.value),
+      httpOnly: !!c.httpOnly,
+      secure: !!c.secure,
+      sameSite: String(c.sameSite || ""),
+      hostOnly: !!c.hostOnly,
+      session: !!c.session,
+      expirationDate: Number(c.expirationDate || 0),
+    }));
+    await replyHost({
+      type: "cookiesList",
+      storeId,
+      total: (list || []).length,
+      cookiesJson: JSON.stringify(mapped),
+    });
+  } catch (e) {
+    await log("getCookies failed: " + errorText(e));
+    await replyHost({
+      type: "cookiesList",
+      storeId: lastVerifiedStoreId || "firefox-default",
+      total: 0,
+      cookiesJson: "[]",
+      error: errorText(e),
+    });
+  }
+}
+
 async function handleMessage(message) {
   if (!message) return;
+  if (message.type === "getCookies") {
+    await handleGetCookies(message);
+    return;
+  }
+  if (message.type === "updateFingerprint") {
+    let fpRegistered = false;
+    try {
+      if (message.fingerprint) {
+        fpRegistered = await registerFingerprintScript(message.fingerprint);
+      }
+    } catch (fpErr) {
+      await log("updateFingerprint failed: " + errorText(fpErr));
+    }
+    await replyHost({ type: "fingerprintUpdated", fpRegistered });
+    return;
+  }
   if (message.type !== "prepareSession" && message.type !== "applyCookies") return;
   if (prepareInFlight) {
     await log("prepareSession ignored: already running");

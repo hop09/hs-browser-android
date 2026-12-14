@@ -112,23 +112,37 @@ class ApiClient(context: Context) {
         }.getOrElse { emptyList() }
     }
 
-    fun cookiesForProfile(profile: Profile): JSONArray {
-        AppLog.log(appContext, "COOKIES", "cookiesForProfile start profileId=${profile.id} name=${profile.name}")
-        val cloudCookies = downloadProfileCookies(profile.id)
-        if (cloudCookies != null) {
-            AppLog.log(appContext, "COOKIES", "Using cloud cookies count=${cloudCookies.length()}")
-            return cloudCookies
+    data class ProfileSyncBundle(
+        val cookies: JSONArray?,
+        val bookmarks: List<BookmarkItem>,
+        val hasBookmarksFile: Boolean,
+    )
+
+    fun syncDataForProfile(profile: Profile): ProfileSyncBundle {
+        AppLog.log(appContext, "SYNC", "syncDataForProfile start profileId=${profile.id} name=${profile.name}")
+        val cloudBundle = downloadProfileSyncData(profile.id)
+        val cookies = cloudBundle?.cookies ?: run {
+            val fallback = profile.rawObject().optJSONArray("cookies") ?: JSONArray()
+            AppLog.log(appContext, "COOKIES", "Cloud cookies unavailable; using metadata fallback count=${fallback.length()}")
+            fallback
         }
-        val fallback = profile.rawObject().optJSONArray("cookies") ?: JSONArray()
-        AppLog.log(appContext, "COOKIES", "Cloud cookies unavailable; using metadata fallback count=${fallback.length()}")
-        return fallback
+        val bookmarks = when {
+            cloudBundle != null && cloudBundle.bookmarks.isNotEmpty() -> cloudBundle.bookmarks
+            else -> BookmarkParser.fromMetadata(profile.rawObject())
+        }
+        AppLog.log(appContext, "SYNC", "Sync bundle ready cookies=${cookies.length()} bookmarks=${bookmarks.size}")
+        return ProfileSyncBundle(cookies, bookmarks, cloudBundle?.hasBookmarksFile == true)
     }
 
-    fun downloadProfileCookies(profileId: String): JSONArray? {
+    fun cookiesForProfile(profile: Profile): JSONArray = syncDataForProfile(profile).cookies ?: JSONArray()
+
+    fun downloadProfileCookies(profileId: String): JSONArray? = downloadProfileSyncData(profileId)?.cookies
+
+    fun downloadProfileSyncData(profileId: String): ProfileSyncBundle? {
         val authToken = token
-        AppLog.log(appContext, "COOKIES", "downloadProfileCookies start profileId=$profileId tokenPresent=${!authToken.isNullOrBlank()}")
+        AppLog.log(appContext, "COOKIES", "downloadProfileSyncData start profileId=$profileId tokenPresent=${!authToken.isNullOrBlank()}")
         if (authToken.isNullOrBlank()) {
-            AppLog.log(appContext, "COOKIES", "downloadProfileCookies stopped: token missing")
+            AppLog.log(appContext, "COOKIES", "downloadProfileSyncData stopped: token missing")
             return null
         }
         val conn = (URL("$apiBase/api/profiles/${enc(profileId)}/sync").openConnection() as HttpURLConnection).apply {
@@ -154,26 +168,60 @@ class ApiClient(context: Context) {
                 return null
             }
             var scanned = 0
+            var parsedCookies: JSONArray? = null
+            var cookiesHandled = false
+            var primaryBookmarks: List<BookmarkItem>? = null
+            var backupBookmarks: List<BookmarkItem>? = null
+
             ZipInputStream(conn.inputStream).use { zip ->
                 var entry = zip.nextEntry
                 while (entry != null) {
                     scanned++
                     val name = entry.name.replace('\\', '/')
-                    AppLog.log(appContext, "COOKIES", "Zip entry $scanned: $name size=${entry.size}")
-                    if (name == "cookies.json" || name == "Default/cookies.json") {
-                        val bytes = readZipEntry(zip, 8 * 1024 * 1024)
-                        AppLog.log(appContext, "COOKIES", "cookies.json found entry=$name bytes=${bytes.size}")
-                        val text = bytes.toString(StandardCharsets.UTF_8)
-                        val parsed = runCatching { JSONArray(text) }
-                        parsed.onSuccess { AppLog.log(appContext, "COOKIES", "cookies.json parsed count=${it.length()}") }
-                        parsed.onFailure { AppLog.log(appContext, "COOKIES", "cookies.json parse failed: ${it.javaClass.simpleName}: ${it.message}") }
-                        return parsed.getOrNull()
+                    if (scanned <= 20) {
+                        AppLog.log(appContext, "COOKIES", "Zip entry $scanned: $name size=${entry.size}")
                     }
+                    when (name) {
+                        "cookies.json", "Default/cookies.json" -> {
+                            cookiesHandled = true
+                            val bytes = readZipEntry(zip, 8 * 1024 * 1024)
+                            AppLog.log(appContext, "COOKIES", "cookies.json found entry=$name bytes=${bytes.size}")
+                            val text = bytes.toString(StandardCharsets.UTF_8)
+                            val parsed = runCatching { JSONArray(text) }
+                            parsed.onSuccess {
+                                parsedCookies = it
+                                AppLog.log(appContext, "COOKIES", "cookies.json parsed count=${it.length()}")
+                            }
+                            parsed.onFailure {
+                                AppLog.log(appContext, "COOKIES", "cookies.json parse failed: ${it.javaClass.simpleName}: ${it.message}")
+                            }
+                        }
+                        "Bookmarks", "Default/Bookmarks" -> {
+                            val bytes = readZipEntry(zip, 4 * 1024 * 1024)
+                            primaryBookmarks = BookmarkParser.fromChromiumBytes(bytes)
+                            AppLog.log(appContext, "SYNC", "Bookmarks found entry=$name count=${primaryBookmarks?.size ?: 0}")
+                        }
+                        "Bookmarks.bak", "Default/Bookmarks.bak" -> {
+                            if (primaryBookmarks == null) {
+                                val bytes = readZipEntry(zip, 4 * 1024 * 1024)
+                                backupBookmarks = BookmarkParser.fromChromiumBytes(bytes)
+                                AppLog.log(appContext, "SYNC", "Bookmarks.bak parsed entry=$name count=${backupBookmarks?.size ?: 0}")
+                            }
+                        }
+                    }
+                    if (cookiesHandled && primaryBookmarks != null) break
                     entry = zip.nextEntry
                 }
             }
-            AppLog.log(appContext, "COOKIES", "cookies.json not found in sync zip scanned=$scanned")
-            return null
+            if (!cookiesHandled) {
+                AppLog.log(appContext, "COOKIES", "cookies.json not found in sync zip scanned=$scanned")
+            }
+            val finalBookmarks = primaryBookmarks ?: backupBookmarks ?: emptyList()
+            return ProfileSyncBundle(
+                cookies = parsedCookies,
+                bookmarks = finalBookmarks,
+                hasBookmarksFile = primaryBookmarks != null || backupBookmarks != null,
+            )
         } finally {
             conn.disconnect()
             AppLog.log(appContext, "COOKIES", "Sync package connection closed")
